@@ -456,6 +456,27 @@
             <div id="ctlFitness" style="color: #4ade80; font-size: 18px; font-weight: 900;">--</div>
           </div>
         </div>
+
+        <!-- Fitness Gap Panel -->
+        <div style="margin-top: 12px; background: rgba(0,0,0,0.25); border-radius: 12px; padding: 12px;">
+          <div style="font-size: 10px; font-weight: 800; color: rgba(255,255,255,0.9); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">🎯 Fitness Gap to Target</div>
+          <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+            <div style="flex: 1; background: rgba(255,255,255,0.1); border-radius: 8px; padding: 6px; text-align: center;">
+              <div style="font-size: 9px; color: rgba(255,255,255,0.7); margin-bottom: 2px;">Target CTL (10:30)</div>
+              <div style="color: #fbbf24; font-size: 15px; font-weight: 900;">144</div>
+              <div style="font-size: 9px; color: rgba(255,255,255,0.6);">fitness 1.200</div>
+            </div>
+            <div style="flex: 1; background: rgba(255,255,255,0.1); border-radius: 8px; padding: 6px; text-align: center;">
+              <div style="font-size: 9px; color: rgba(255,255,255,0.7); margin-bottom: 2px;">Min CTL (11:00)</div>
+              <div style="color: #a3e635; font-size: 15px; font-weight: 900;">142</div>
+              <div style="font-size: 9px; color: rgba(255,255,255,0.6);">fitness 1.183</div>
+            </div>
+          </div>
+          <div id="fitnessGapBar" style="width: 100%; height: 6px; background: rgba(255,255,255,0.2); border-radius: 3px; overflow: hidden; margin-bottom: 6px;">
+            <div id="fitnessGapFill" style="height: 100%; background: linear-gradient(90deg, #ef4444, #fbbf24, #4ade80); width: 0%; border-radius: 3px; transition: width 0.4s;"></div>
+          </div>
+          <div id="fitnessGapText" style="font-size: 10px; color: rgba(255,255,255,0.85); text-align: center;">Enter current CTL to see gap</div>
+        </div>
       </div>
 
       <!-- Taper Card -->
@@ -1120,6 +1141,28 @@
 
       document.getElementById('ctlRaceDay').innerText = raceDayCtl.toFixed(0);
       document.getElementById('ctlFitness').innerText = raceDayFitness.toFixed(3);
+
+      // Fitness gap panel — target CTL 144 (fitness 1.20, 10:30), min 142 (fitness 1.18, 11:00)
+      const TARGET_CTL = 144;
+      const MIN_CTL    = 142;
+      const ctlGap     = TARGET_CTL - raceDayCtl;
+      const pct        = Math.min(100, Math.max(0, (raceDayCtl / TARGET_CTL) * 100));
+      document.getElementById('fitnessGapFill').style.width = pct + '%';
+
+      let gapMsg = '';
+      if (raceDayCtl >= TARGET_CTL) {
+        gapMsg = `✅ On target! Projected CTL ${raceDayCtl.toFixed(0)} ≥ 144 — 10:30 achievable`;
+        document.getElementById('fitnessGapText').style.color = '#4ade80';
+      } else if (raceDayCtl >= MIN_CTL) {
+        gapMsg = `⚠️ Projected CTL ${raceDayCtl.toFixed(0)} — within range for 11:00, ${ctlGap.toFixed(0)} CTL short of 10:30`;
+        document.getElementById('fitnessGapText').style.color = '#fbbf24';
+      } else {
+        const shortfall = (TARGET_CTL - raceDayCtl).toFixed(0);
+        const extraWks  = (shortfall / (weeklyGain || 3.5)).toFixed(1);
+        gapMsg = `❌ Projected CTL ${raceDayCtl.toFixed(0)} — ${shortfall} CTL short of target. Need ~${extraWks} more weeks or higher load`;
+        document.getElementById('fitnessGapText').style.color = '#f87171';
+      }
+      document.getElementById('fitnessGapText').innerText = gapMsg;
     }
 
     // ========== GPX PARSING ==========
@@ -1550,48 +1593,37 @@
       console.log('Loading athlete speeds from profile...');
       console.log('athleteProfile keys:', Object.keys(athleteProfile));
 
-      // Load from performance_by_gradient if available
-      if (athleteProfile.performance_by_gradient) {
-        const perf = athleteProfile.performance_by_gradient;
-        console.log('performance_by_gradient found:', perf);
+      // Helper: extract speed from a gradient entry - supports v3 (base_speed_kmh),
+      // v4 (kmh.mean), and legacy (speed_kmh) profile formats
+      function extractSpeed(entry) {
+        if (!entry) return null;
+        return entry.speed_kmh ?? entry.base_speed_kmh ?? entry.kmh?.mean ?? null;
+      }
 
-        // Map gradient categories to speed values (km/h)
-        if (perf.steep_downhill?.speed_kmh) {
-          ATHLETE.speeds.steep_d = perf.steep_downhill.speed_kmh;
-          console.log('✅ Loaded steep_downhill:', ATHLETE.speeds.steep_d, 'km/h');
-        } else {
-          console.warn('⚠️ steep_downhill.speed_kmh not found. steep_downhill data:', perf.steep_downhill);
-        }
+      // Load from performance_by_gradient (v3 key) or gradient_speeds (v4 key)
+      const gradSection = athleteProfile.performance_by_gradient || athleteProfile.gradient_speeds;
+      if (gradSection) {
+        console.log('Gradient speeds section found');
 
-        if (perf.moderate_downhill?.speed_kmh) {
-          ATHLETE.speeds.mod_d = perf.moderate_downhill.speed_kmh;
-          console.log('✅ Loaded moderate_downhill:', ATHLETE.speeds.mod_d, 'km/h');
-        } else {
-          console.warn('⚠️ moderate_downhill.speed_kmh not found. moderate_downhill data:', perf.moderate_downhill);
-        }
+        const speedMap = [
+          { key: 'steep_downhill',    target: 'steep_d'  },
+          { key: 'moderate_downhill', target: 'mod_d'    },
+          { key: 'flat',              target: 'flat'     },
+          { key: 'moderate_uphill',   target: 'mod_u'    },
+          { key: 'steep_uphill',      target: 'steep_u'  },
+        ];
 
-        if (perf.flat?.speed_kmh) {
-          ATHLETE.speeds.flat = perf.flat.speed_kmh;
-          console.log('✅ Loaded flat:', ATHLETE.speeds.flat, 'km/h');
-        } else {
-          console.warn('⚠️ flat.speed_kmh not found. flat data:', perf.flat);
-        }
-
-        if (perf.moderate_uphill?.speed_kmh) {
-          ATHLETE.speeds.mod_u = perf.moderate_uphill.speed_kmh;
-          console.log('✅ Loaded moderate_uphill:', ATHLETE.speeds.mod_u, 'km/h');
-        } else {
-          console.warn('⚠️ moderate_uphill.speed_kmh not found. moderate_uphill data:', perf.moderate_uphill);
-        }
-
-        if (perf.steep_uphill?.speed_kmh) {
-          ATHLETE.speeds.steep_u = perf.steep_uphill.speed_kmh;
-          console.log('✅ Loaded steep_uphill:', ATHLETE.speeds.steep_u, 'km/h');
-        } else {
-          console.warn('⚠️ steep_uphill.speed_kmh not found. steep_uphill data:', perf.steep_uphill);
-        }
+        speedMap.forEach(({ key, target }) => {
+          const speed = extractSpeed(gradSection[key]);
+          if (speed !== null) {
+            ATHLETE.speeds[target] = speed;
+            console.log(`✅ Loaded ${key}:`, speed, 'km/h');
+          } else {
+            console.warn(`⚠️ ${key} speed not found (checked speed_kmh, base_speed_kmh, kmh.mean)`);
+          }
+        });
       } else {
-        console.error('❌ performance_by_gradient NOT FOUND in profile!');
+        console.error('❌ No gradient speed section found in profile (tried performance_by_gradient, gradient_speeds)');
         console.log('Available profile sections:', Object.keys(athleteProfile));
       }
 
@@ -1941,13 +1973,15 @@
           dnfFactors.nutrition += 5;
         }
 
-        // Fatigue with variance
+        // Fatigue with variance — scale by segment length (len) so accumulation
+        // is per-km regardless of GPX point density (fix: was missing * len,
+        // causing 10x over-accumulation with 0.1km GPX segments → 100% DNF)
         if(seg.distKm > 30) {
           const baseFatigueFactor = Math.max(0.7, 1 - ((seg.distKm - 30) * 0.002));
           const fatigueVariance = 0.95 + Math.random() * 0.1;
           const fatigueFactor = baseFatigueFactor * fatigueVariance;
           currentSpeed *= fatigueFactor;
-          cumulativeFatigue += (1 - fatigueFactor) * 100;
+          cumulativeFatigue += (1 - fatigueFactor) * 100 * len;  // scaled by segment length
           dnfFactors.fatigue = cumulativeFatigue;
         }
 
@@ -1968,7 +2002,9 @@
         totalTime += t;
 
         // DNF check - if too slow or too much cumulative stress
-        if(currentSpeed < 2.0 || dnfFactors.fatigue > 200 || nutritionDeficit > 10) {
+        // Fatigue threshold: after segment-length fix, 74km race accumulates ~194 at mean variance.
+        // 250 allows normal completion; only extreme fatigue (poor nutrition + high variance) DNFs.
+        if(currentSpeed < 2.0 || dnfFactors.fatigue > 250 || nutritionDeficit > 10) {
           return { time: null, dnf: true, dnfFactors: dnfFactors };
         }
       }
